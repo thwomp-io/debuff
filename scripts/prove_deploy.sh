@@ -54,9 +54,19 @@ check "the daily scan is scheduled" 'scan_loaded'
 check "the daily scan only touches this install" 'grep -q "$BIN" "$SCAN_PLIST" && grep -q "$STATE" "$SCAN_PLIST" && ! grep -q "$HOME/.local/state" "$SCAN_PLIST"'
 
 echo "upgrade"
+# Run the scan job once (an unreadable state file makes it stop at once, with no network), so its launchd
+# record has a run on it. A binary swapped under a registered job is refused at its next timed start, so
+# the deploy must register the job afresh, which zeroes the count.
+runs() { launchctl print "$DOMAIN/$SCAN_LABEL" 2>/dev/null | sed -nE 's/^[[:space:]]*runs = ([0-9]+)/\1/p' | head -1; }
+echo '{"format": 99}' >"$STATE/state.json"
+launchctl kickstart "$DOMAIN/$SCAN_LABEL"
+for _ in $(seq 1 40); do [ "$(runs)" -ge 1 ] 2>/dev/null && ! launchctl print "$DOMAIN/$SCAN_LABEL" | grep -q 'pid =' && break; sleep 0.25; done
+rm -f "$STATE/state.json"
+check "the rehearsal scan job has run" '[ "$(runs)" -ge 1 ]'
 "$scripts/deploy.sh" "$tmp/b" >"$tmp/2.log" 2>&1
 check "upgrades and answers 8.8.2" '[ "$(served_version)" = 8.8.2 ]'
 check "keeps 8.8.1 for rollback" '[ "$("$PREV" version)" = 8.8.1 ]'
+check "the daily scan is registered afresh for the new binary" '[ "$(runs)" = 0 ]'
 
 echo "bad build: healthz answers 500"
 "$scripts/deploy.sh" "$tmp/bad-health" >"$tmp/3.log" 2>&1
@@ -100,6 +110,10 @@ check "status fails with no daily scan" '! "$scripts/status.sh" >/dev/null'
 check "a deploy puts the daily scan back" 'scan_loaded'
 printf '{"format":1,"at":"2026-01-01T00:00:00Z","error":"rehearsed failure"}\n' >"$STATE/last-scan.json"
 check "status fails after a failed scan" '! "$scripts/status.sh" >/dev/null'
+printf '{"format":1,"at":"2026-01-01T00:00:00.5Z"}\n' >"$STATE/last-scan.json"
+check "status fails when the last scan is days old" '{ "$scripts/status.sh" || true; } | grep -q "the daily scan isn.t running"'
+printf '{"format":1,"at":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" >"$STATE/last-scan.json"
+check "a fresh scan reads as fresh" '{ "$scripts/status.sh" || true; } | grep -q "ok    last scan 0 hours ago"'
 rm -f "$STATE/last-scan.json"
 
 echo "status notices trouble"

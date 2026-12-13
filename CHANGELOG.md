@@ -4,6 +4,119 @@ All notable changes, [Keep a Changelog](https://keepachangelog.com/) style, SemV
 
 ## [Unreleased]
 
+## [0.21.2] — 2026-12-13
+
+### Changed
+- The listener test uses made-up ports. No change to the program.
+
+## [0.21.1] — 2026-12-13
+
+### Fixed
+- A deploy or rollback left the daily scan registered against the binary it replaced, and launchd then
+  refused the next 06:00 start for code signing and never retried it. Both now register the scan and the
+  service afresh. `just status` fails when the scan job can't start or the last scan is more than 26 hours
+  old, and `just prove-deploy` checks that a deploy re-registers the scan.
+
+## [0.21.0] — 2026-12-10
+
+### Changed
+- A new design for every page. Each is titled with what it lists, each section is labeled with its count,
+  and facts sit in tables with column headers. The sentences that opened each page are gone.
+  - Today has two tables: Time-sensitive updates (installed and available versions, exploited, critical and
+    high counts, the action) and Waiting on vendor.
+  - The bar for an app waiting on its vendor is now as long as the lag: a longer bar is further behind, and a
+    red mark inside it is a known-exploited fix the app lacks.
+  - Updates has a Method column (Homebrew, Homebrew cask, Software Update, App Store, in the app); the full
+    explanation is on the button. Apps it can't check are a table, Not checked for updates.
+  - Exploited is one table: each CVE once, with a row for each app that carries it.
+  - An app's page shows its facts in a grid, including how many of its exploited findings are confirmed and an
+    explicit Unknown when its newest version can't be found. Its findings are a table that opens to each
+    one's detail.
+  - Machine shows protections as a grid and listening ports and launchd jobs as tables, the ones that can be
+    reached from any network, failing or new first. The macOS version and uptime sit beside the title.
+  - Changes is one table: scan, app, change, closed, new.
+  - Other apps on Today are split into Checked, none at this severity and Not checked for CVEs.
+- Built with Go 1.27.5, which fixes six standard-library vulnerabilities (GO-2026-7037, -7038, -7039, -7049,
+  -7051, -7052).
+
+## [0.20.0] — 2026-12-09
+
+### Changed
+- A new design for every page. Each opens with a sentence written from the scan ("Two things to do today.",
+  "The firewall is off, and two ports face the network."), and what follows is lines and space with no boxes.
+  - A top bar replaces the side panel. Inbox is now Today, and Known exploited is Exploited.
+  - Today lists what to act on as rows, each with one sentence and the same button its row has on Updates. An
+    app's findings are on its own page, one click away, and no longer expand on the front page.
+  - An app waiting on its vendor is drawn as a bar a year wide: filled to where its engine stopped, with a red
+    mark at each known-exploited fix.
+  - Machine shows protections as one line, listening ports in three columns by who can reach them, and
+    launchd jobs grouped by who installed them.
+  - Everything else on the machine folds under one line on Today.
+- A process that names itself after its version is listed by the file it runs from.
+
+## [0.19.2] — 2026-12-09
+
+### Changed
+- A sample launchd job's program path no longer sits under a home folder. Sample data only.
+
+## [0.19.1] — 2026-12-09
+
+### Changed
+- The machine reader's test samples use documentation addresses and a made-up boot time. No change to the
+  program.
+
+## [0.19.0] — 2026-12-08
+
+### Added
+- A Machine page, read-only, filled by each scan.
+  - Protections: FileVault, System Integrity Protection, Gatekeeper, the firewall, automatic updates, XProtect's
+    version, Remote Login and uptime. A setting that can't be read says so and never reads as on.
+  - Listening: each TCP port this user's processes hold, the program behind it, and whether it is reachable
+    from this machine only, one address or every interface. A firewall that is off counts as needing a look
+    only when something listens on every interface.
+  - Starts by itself: the launchd agents and daemons that didn't come with macOS, who each runs as, and its
+    state. A job whose last run failed is marked, and so is one that wasn't there at the last different scan.
+- Changes lists launchd jobs added and removed. A scan with a different set of jobs counts as a different scan.
+
+### Fixed
+- The scan's tests no longer read the machine they run on.
+
+## [0.18.0] — 2026-12-08
+
+### Added
+- The inbox leads with what can be acted on. An app with findings that is already on its newest version has
+  nothing to install, so it is one line under "Waiting on the vendor": what it is built on, how long that has
+  trailed, and how much is open. A formula Homebrew lists nothing newer for waits too. An app whose newest
+  version is unknown stays a card.
+- A Changes page: what differed at each scan that found something new. Versions that moved, apps added and
+  removed, findings closed and new at High and above, and the known-exploited count when it moved.
+- A search box on an app's page, matching a CVE identifier or words in a title.
+
+### Changed
+- Known exploited is listed by CVE: each one once, with every app that carries it.
+- The side panel counts what each page lists. Inbox counts apps to act on, not findings; Known exploited
+  counts distinct CVEs.
+
+## [0.17.1] — 2026-11-15
+
+### Fixed
+- A cask whose catalog entry names an install target beside its app or binary counts as carrying only the app.
+  The first real scan showed no Update button for such an app: the `target` key was read as an unknown kind.
+
+## [0.17.0] — 2026-11-15
+
+### Added
+- An app that updates its own code and never its bundle is read in two layers.
+  - The code's version is the newest `<name>-<version>.asar` in the app's support folder, when that is ahead of
+    the bundle. "Up to date" is judged by it, so an app whose own updater has run no longer reads as behind.
+  - Findings are still checked against the bundle's Electron. A card shows the version the app runs and tags
+    the older installer.
+  - An app whose code is current and whose installer is behind is listed under Updates, saying that its own
+    updater can't replace the installer.
+- The Updates page can replace an app's bundle through Homebrew, for a cask that Homebrew installed, that carries
+  nothing but the app, into a bundle this user owns. The press is refused while the app is open. It runs
+  `brew upgrade --cask --greedy`. Every other cask still opens the app instead.
+
 ## [0.16.3] — 2026-11-11
 
 ### Security

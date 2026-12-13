@@ -126,6 +126,7 @@ func serve(args []string, out io.Writer) error {
 	opt := server.Options{Demo: *demo, Token: token}
 	if *demo {
 		opt.Rows, opt.Apps, opt.Previous, opt.Pending = server.DemoRows(), server.DemoApps(), server.DemoPrevious(), server.DemoPending()
+		opt.History, opt.Machine = server.DemoHistory(), server.DemoMachine()
 		// Nothing is changed or opened; these only exercise the buttons.
 		opt.Upgrade = func(ctx context.Context, _ []string) error {
 			select {
@@ -144,7 +145,7 @@ func serve(args []string, out io.Writer) error {
 		}
 	} else {
 		opt.Load = server.LatestLoader(dir)
-		opt.Upgrade, opt.Open = update.Brew, update.Open
+		opt.Upgrade, opt.Open, opt.UpgradeCask = update.Brew, update.Open, update.Cask
 		opt.Icons = scan.IconDir(dir)
 		opt.LastFailure = func() string {
 			r, err := state.LastScan(dir)

@@ -21,8 +21,10 @@ var plainVersion = regexp.MustCompile(`^\d+(\.\d+)*$`)
 
 // Catalog maps an app bundle's name to the latest version Homebrew lists for it.
 type Catalog struct {
-	latest map[string]string
-	byCask map[string]string
+	latest  map[string]string
+	byCask  map[string]string
+	caskOf  map[string]string // app bundle name → the one stable cask that installs it
+	appOnly map[string]bool   // cask → it installs an app and nothing that needs a password or a script
 }
 
 // LoadCatalog fetches the catalog through the cache.
@@ -47,7 +49,10 @@ func ParseCatalog(b []byte) (Catalog, error) {
 	if err := json.Unmarshal(b, &casks); err != nil {
 		return Catalog{}, err
 	}
-	cat := Catalog{latest: map[string]string{}, byCask: map[string]string{}}
+	cat := Catalog{
+		latest: map[string]string{}, byCask: map[string]string{},
+		caskOf: map[string]string{}, appOnly: map[string]bool{},
+	}
 	seen := map[string]int{}
 	for _, c := range casks {
 		if strings.Contains(c.Token, "@") {
@@ -57,8 +62,10 @@ func ParseCatalog(b []byte) (Catalog, error) {
 		if plainVersion.MatchString(version) {
 			cat.byCask[c.Token] = version
 		}
+		cat.appOnly[c.Token] = onlyAnApp(c.Artifacts)
 		for _, name := range appNames(c.Artifacts) {
 			seen[name]++
+			cat.caskOf[name] = c.Token
 			if plainVersion.MatchString(version) {
 				cat.latest[name] = version
 			}
@@ -67,6 +74,7 @@ func ParseCatalog(b []byte) (Catalog, error) {
 	for name, n := range seen {
 		if n > 1 {
 			delete(cat.latest, name)
+			delete(cat.caskOf, name)
 		}
 	}
 	return cat, nil
@@ -98,6 +106,36 @@ func appNames(artifacts []json.RawMessage) []string {
 		}
 	}
 	return out
+}
+
+// The artifact kinds a cask can carry and still be replaced by moving one bundle: the app, a link to a binary
+// inside it, and the list of leftovers a full removal would delete. Anything else (a package, an installer
+// script, an uninstall step, a system extension) can ask for a password or quit things, so it is not on the list.
+// "target" is not a kind: the catalog writes it beside "app" or "binary" to give the name to install under.
+var bundleOnlyArtifacts = map[string]bool{"app": true, "binary": true, "zap": true, "target": true}
+
+func onlyAnApp(artifacts []json.RawMessage) bool {
+	hasApp := false
+	for _, raw := range artifacts {
+		var a map[string]json.RawMessage
+		if json.Unmarshal(raw, &a) != nil {
+			return false
+		}
+		for kind := range a {
+			if !bundleOnlyArtifacts[kind] {
+				return false
+			}
+			hasApp = hasApp || kind == "app"
+		}
+	}
+	return hasApp
+}
+
+// CaskFor names the cask that installs an app, and says whether that cask installs nothing but the app. Empty
+// when no single stable cask does.
+func (c Catalog) CaskFor(app string) (token string, appOnly bool) {
+	token = c.caskOf[app]
+	return token, token != "" && c.appOnly[token]
 }
 
 // Update states.

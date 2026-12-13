@@ -39,7 +39,9 @@ if [ -n "$sv" ]; then
 else
 	no "no healthy answer on http://$ADDR"
 fi
-if scan_loaded; then
+if scan_loaded && [ "$(job_state "$SCAN_LABEL")" = "spawn failed" ]; then
+	no "the daily scan can't start (launchd: spawn failed): just deploy, or bootout and bootstrap $SCAN_PLIST"
+elif scan_loaded; then
 	code=$(launchctl print "$DOMAIN/$SCAN_LABEL" | sed -nE 's/^[[:space:]]*last exit code = (.*)/\1/p' | head -1)
 	case "$code" in
 	0 | *never*) ok "daily scan loaded: $SCAN_LABEL, last exit: ${code:-none}" ;;
@@ -47,6 +49,18 @@ if scan_loaded; then
 	esac
 else
 	no "daily scan not loaded: $SCAN_LABEL (just deploy)"
+fi
+# A daily scan that stops starting leaves no error anywhere, only an old scan. 26 hours is a missed morning.
+if [ -f "$STATE/last-scan.json" ]; then
+	at=$(sed -nE 's/.*"at":[[:space:]]*"([0-9T:-]+)[.Z].*/\1/p' "$STATE/last-scan.json" | head -1)
+	then=$(TZ=UTC date -j -f '%Y-%m-%dT%H:%M:%S' "$at" +%s 2>/dev/null)
+	if [ -z "$then" ]; then
+		no "can't read the last scan's time in $STATE/last-scan.json"
+	elif [ $(($(date +%s) - then)) -gt $((26 * 3600)) ]; then
+		no "the last scan finished $(($(($(date +%s) - then)) / 3600)) hours ago: the daily scan isn't running"
+	else
+		ok "last scan $(($(($(date +%s) - then)) / 3600)) hours ago"
+	fi
 fi
 if [ -f "$STATE/last-scan.json" ] && grep -q '"error"' "$STATE/last-scan.json"; then
 	no "the last scan failed: $(sed -nE 's/.*"error": "(.*)".*/\1/p' "$STATE/last-scan.json")"

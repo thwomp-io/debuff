@@ -37,7 +37,7 @@ adds to it or overrides an entry with the same `id`.
 | `cpe` | NVD's `vendor:product` for it |
 | `check` | An old version NVD should list CVEs for. `debuff registry check` asks about it |
 | `evidence` | The vendor's advisories page, for a person to compare against |
-| `why` | What the app handles, shown on its card |
+| `why` | What the app handles, shown on its page |
 | `exposure` | 1 to 3: how much untrusted content it handles |
 | `verified` | The date `debuff registry check` last passed. **NVD is only asked once this is set** |
 | `parts` | How many leading parts of a version to compare, for vendors whose build numbers don't match the catalog's |

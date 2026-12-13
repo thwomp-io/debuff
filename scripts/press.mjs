@@ -4,14 +4,13 @@
 // breaks policy, or the work doesn't finish.
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { watchErrors } from "./page-checks.mjs";
 
 const [dir, url, out, expecting] = process.argv.slice(2);
 const { chromium } = createRequire(join(dir, "package.json"))("playwright");
 const browser = await chromium.launch({ chromiumSandbox: true });
 const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" })).newPage();
-const errors = [];
-page.on("pageerror", (e) => errors.push(e.message));
-page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+const errors = watchErrors(page);
 let answer = 0;
 page.on("response", (r) => {
   if (r.url().endsWith("/rescan") || r.url().endsWith("/update")) answer = r.status();

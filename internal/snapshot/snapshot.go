@@ -61,6 +61,12 @@ type Item struct {
 	CVESource                   string // what its findings were checked against; empty when nothing could
 	Path                        string // where its bundle is; empty when it has none
 	AppStore                    bool   // installed from the Mac App Store
+	// CodeVersion: the app's code, when the app updated it without replacing its bundle, so it is newer than
+	// AppVersion. Empty for an app in one piece.
+	CodeVersion string `json:",omitempty"`
+	// Cask: the Homebrew cask that installed this bundle, set only when replacing it from here is safe: the
+	// cask installs nothing but the app, and this user owns the bundle.
+	Cask string `json:",omitempty"`
 }
 
 // How a Pending update gets applied.
@@ -80,6 +86,44 @@ type Source struct {
 	Name, Status, Detail string
 }
 
+// Check is one of the machine's settings and how it stands: "ok", "attention" (a protection is off), "note"
+// (worth seeing, not a fault) or "unknown" (couldn't be read).
+type Check struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	Value  string `json:"value"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// Listener is a process holding a listening TCP port. Open means on every interface.
+type Listener struct {
+	Command string `json:"command"`
+	Path    string `json:"path,omitempty"`
+	Address string `json:"address"`
+	Port    int    `json:"port"`
+	Open    bool   `json:"open,omitempty"`
+}
+
+// Job is something launchd starts by itself. Known says whether its state could be read at all.
+type Job struct {
+	Label    string `json:"label"`
+	Kind     string `json:"kind"`
+	Program  string `json:"program,omitempty"`
+	Known    bool   `json:"known,omitempty"`
+	Loaded   bool   `json:"loaded,omitempty"`
+	Running  bool   `json:"running,omitempty"`
+	Failed   bool   `json:"failed,omitempty"`
+	LastExit int    `json:"last_exit,omitempty"`
+}
+
+// Machine is how the machine is set up, apart from what is installed on it. Nil in a scan from before this
+// was read, which a reader must not take for "nothing listening".
+type Machine struct {
+	Checks    []Check    `json:"checks,omitempty"`
+	Listeners []Listener `json:"listeners,omitempty"`
+	Jobs      []Job      `json:"jobs,omitempty"`
+}
+
 // Snapshot is one scan.
 type Snapshot struct {
 	Format    int       `json:"format"`
@@ -90,6 +134,7 @@ type Snapshot struct {
 	Sources   []Source  `json:"sources"`
 	Findings  []Finding `json:"findings"`
 	Pending   []Pending `json:"pending,omitempty"`
+	Machine   *Machine  `json:"machine,omitempty"`
 }
 
 const (
@@ -163,6 +208,13 @@ func Fingerprint(s Snapshot) string {
 	for _, it := range s.Items {
 		lines = append(lines, strings.Join([]string{"i", it.App, it.Version, it.AppVersion, it.Runtime}, "\x00"))
 	}
+	// What is set to start by itself is part of what a scan found: a new job is news. What is listening and
+	// whether a job happens to be running are not, since both move all day.
+	if s.Machine != nil {
+		for _, j := range s.Machine.Jobs {
+			lines = append(lines, strings.Join([]string{"j", j.Label, j.Kind, j.Program}, "\x00"))
+		}
+	}
 	sort.Strings(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
 	return hex.EncodeToString(sum[:])
@@ -215,6 +267,25 @@ func LoadHistory(dir string) (History, error) {
 		h.Since = old.ScannedAt
 	}
 	return h, nil
+}
+
+// Walk reads every scan in dir, newest first, handing each to fn until fn returns false. A scan it can't read,
+// such as an older format, is skipped. One scan is held at a time: decoded, a real one is megabytes.
+func Walk(dir string, fn func(Snapshot) bool) error {
+	names, err := newestFirst(dir)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		s, err := Read(name)
+		if err != nil {
+			continue
+		}
+		if !fn(s) {
+			return nil
+		}
+	}
+	return nil
 }
 
 // How much history to keep. Beyond the newest scan and what it's compared with, this is only a record of when

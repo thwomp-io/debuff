@@ -281,6 +281,44 @@ func TestCatalogNamesTheLatestAndOnlyWhenItCan(t *testing.T) {
 	}
 }
 
+func TestCaskForNamesACaskAndWhetherItInstallsOnlyAnApp(t *testing.T) {
+	cat, err := ParseCatalog([]byte(`[
+		{"token":"notes","version":"1.2","artifacts":[{"app":["Notes.app"]},{"binary":["x"]},{"zap":{"trash":"y"}}]},
+		{"token":"linked","version":"1.0","artifacts":[{"app":["Linked.app"],"target":"Linked.app"},{"binary":["l"],"target":"linked"},{"zap":[{"trash":"y"}]}]},
+		{"token":"vpn","version":"1.0","artifacts":[{"app":["Vpn.app"]},{"uninstall":[{"quit":"x"}]}]},
+		{"token":"driver","version":"1.0","artifacts":[{"pkg":["d.pkg"]},{"app":["Driver.app"]}]},
+		{"token":"script","version":"1.0","artifacts":[{"app":["Script.app"]},{"installer":[{"script":"x"}]}]},
+		{"token":"odd","version":"1.0","artifacts":[{"app":["Odd.app"]},{"something_new":1}]},
+		{"token":"shapeless","version":"1.0","artifacts":[{"app":["Shapeless.app"]},"nonsense"]},
+		{"token":"pair","version":"1.0","artifacts":[{"app":["Pair.app"]}]},
+		{"token":"pair2","version":"2.0","artifacts":[{"app":["Pair.app"]}]},
+		{"token":"solo@beta","version":"4.0","artifacts":[{"app":["Beta.app"]}]},
+		{"token":"tools","version":"1.0","artifacts":[{"binary":["t"]}]}
+	]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		app, token string
+		appOnly    bool
+	}{
+		{"Notes.app", "notes", true},
+		{"Linked.app", "linked", true},  // the catalog's own shape, read from a real entry
+		{"Vpn.app", "vpn", false},       // its removal step quits things
+		{"Driver.app", "driver", false}, // a package can ask for a password
+		{"Script.app", "script", false},
+		{"Odd.app", "odd", false},             // a kind this binary doesn't know is not assumed safe
+		{"Shapeless.app", "shapeless", false}, // nor is an entry it can't read
+		{"Pair.app", "", false},               // two casks claim it: unknown, never a guess
+		{"Beta.app", "", false},
+		{"Nowhere.app", "", false},
+	} {
+		if token, appOnly := cat.CaskFor(c.app); token != c.token || appOnly != c.appOnly {
+			t.Errorf("%s: got %q %v", c.app, token, appOnly)
+		}
+	}
+}
+
 func TestAnEmptyCatalogKnowsNothing(t *testing.T) {
 	if latest, state := (Catalog{}).Update("Mail.app", "1.0"); latest != "" || state != "" {
 		t.Fatal(latest, state)

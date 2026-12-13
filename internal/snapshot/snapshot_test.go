@@ -225,3 +225,44 @@ func TestPruneOnAnEmptyOrOneScanDir(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+func TestWalkIsNewestFirstAndSkipsWhatItCantRead(t *testing.T) {
+	dir := t.TempDir()
+	at := func(n int) time.Time { return time.Date(2026, 3, n, 6, 0, 0, 0, time.UTC) }
+	writeAll(t, dir, Snapshot{ScannedAt: at(1)}, Snapshot{ScannedAt: at(2)}, Snapshot{ScannedAt: at(3)})
+	if err := os.WriteFile(filepath.Join(dir, dirName, "20260302-120000.json.gz"), []byte("not a scan"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	if err := Walk(dir, func(s Snapshot) bool { got = append(got, s.ScannedAt.Day()); return true }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0] != 3 || got[2] != 1 {
+		t.Fatalf("got %v", got)
+	}
+	got = nil
+	_ = Walk(dir, func(s Snapshot) bool { got = append(got, s.ScannedAt.Day()); return false })
+	if len(got) != 1 {
+		t.Fatalf("returning false stops the walk: %v", got)
+	}
+}
+
+func TestANewJobIsAChangeAndWhatIsListeningIsNot(t *testing.T) {
+	base := Snapshot{Machine: &Machine{Jobs: []Job{{Label: "a", Kind: "user agent", Program: "/x"}}}}
+	same := Snapshot{Machine: &Machine{
+		Jobs:      []Job{{Label: "a", Kind: "user agent", Program: "/x", Running: true, LastExit: 3}},
+		Listeners: []Listener{{Command: "c", Port: 1}},
+		Checks:    []Check{{Name: "n", State: "ok"}},
+	}}
+	if Fingerprint(base) != Fingerprint(same) {
+		t.Fatal("a job running, a port opening and a setting don't make a different scan")
+	}
+	for _, m := range []*Machine{
+		{Jobs: []Job{{Label: "a", Kind: "user agent", Program: "/x"}, {Label: "b"}}},
+		{Jobs: []Job{{Label: "a", Kind: "user agent", Program: "/elsewhere"}}},
+	} {
+		if Fingerprint(Snapshot{Machine: m}) == Fingerprint(base) {
+			t.Fatalf("a new job, or one pointed at another program, is a different scan: %+v", m)
+		}
+	}
+}

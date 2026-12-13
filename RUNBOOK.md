@@ -68,6 +68,8 @@ just status
 | The log says `has format N; this binary reads format M` | The data is newer than this binary. Deploy a newer binary; don't edit the file |
 | `pid … is running …, not …` | The binary was replaced but the old one is still serving: `launchctl kickstart -k gui/$(id -u)/local.debuff.serve` |
 | `serving X but Y is installed` | Same restart |
+| `the daily scan can't start (launchd: spawn failed)` | The binary was replaced under the registered job, and launchd refuses its timed start (exit reason `OS_REASON_CODESIGNING`). A hand start still works, which hides it. Register it afresh: `launchctl bootout gui/$(id -u)/local.debuff.scan`, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.debuff.scan.plist`. `just deploy` and `just rollback` do this every time |
+| `the last scan finished N hours ago` | The 06:00 scan didn't run. Check the row above, then `tail ~/.local/state/debuff/scan.log` |
 | `address already in use` | `lsof -nP -iTCP:8737 -sTCP:LISTEN` to see who holds the port |
 | Gate fails at `toolchain matches go.mod` | Homebrew moved Go. Update the `go` line in `go.mod` in its own commit |
 | Gate fails at `vulnerability scan` | Update the dependency, or Go for a standard-library advisory. It's strict on purpose: "not called" doesn't pass |

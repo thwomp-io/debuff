@@ -28,6 +28,22 @@ func TestOpenTakesOnlyAnAppOrAFixedDestination(t *testing.T) {
 	}
 }
 
+func TestCaskRefusesBeforeRunningAnything(t *testing.T) {
+	for _, c := range []struct{ token, app string }{
+		{"--force", "/Applications/Notes.app"},
+		{"", "/Applications/Notes.app"},
+		{"a;b", "/Applications/Notes.app"},
+		{"notes", "Notes.app"},
+		{"notes", "/tmp/script.command"},
+		{"notes", "https://evil.example/x.app"},
+		{"notes", "/Applications/../tmp/x.app"},
+	} {
+		if err := Cask(context.Background(), c.token, c.app); err == nil {
+			t.Errorf("%+v should be refused", c)
+		}
+	}
+}
+
 func TestBrewRefusesWhatIsntAFormulaName(t *testing.T) {
 	for _, name := range []string{"", "--force", "-v", "a b", "a;b", "$(x)"} {
 		if err := Brew(context.Background(), []string{"ok", name}); err == nil {

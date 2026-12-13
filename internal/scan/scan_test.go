@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/thwomp-io/debuff/internal/collect"
 	"github.com/thwomp-io/debuff/internal/fetch"
+	"github.com/thwomp-io/debuff/internal/resolve"
 	"github.com/thwomp-io/debuff/internal/snapshot"
 )
 
@@ -64,6 +66,10 @@ func options(t *testing.T, w world) Options {
 	dir := t.TempDir()
 	return Options{
 		Dir: dir, Version: "9.9.9", Now: func() time.Time { return time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC) },
+		// A test never reads the machine it runs on.
+		Machine: func(context.Context, time.Time) (*snapshot.Machine, []string) {
+			return &snapshot.Machine{Jobs: []snapshot.Job{{Label: "com.example.job", Kind: "user agent"}}}, nil
+		},
 		Cache: &fetch.Client{Dir: dir, UserAgent: "t", Do: w.do},
 		Runtimes: func(_ context.Context, chromiumOf func(string) string) ([]collect.Runtime, error) {
 			return []collect.Runtime{
@@ -283,5 +289,64 @@ func TestAFailedUpdateSourceIsSaid(t *testing.T) {
 	}
 	if !slices.ContainsFunc(s.Degraded(), func(d string) bool { return strings.Contains(d, "no brew") }) {
 		t.Fatalf("%v", s.Degraded())
+	}
+}
+
+// An app whose own updater replaced its code and left its bundle: it is current by the code it runs, and the
+// bundle may be replaced from the page only when Homebrew installed it, alone, into a bundle this user owns.
+func TestAnAppInTwoLayersIsJudgedByTheCodeItRuns(t *testing.T) {
+	scan := func(archive string, casks map[string]bool, owned bool) snapshot.Item {
+		o := options(t, world{routes: routes})
+		o.Home = t.TempDir()
+		if archive != "" {
+			dir := filepath.Join(o.Home, "Library", "Application Support", "chat")
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, archive), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		o.Runtimes = func(_ context.Context, chromiumOf func(string) string) ([]collect.Runtime, error) {
+			return []collect.Runtime{{
+				App: "Chat.app", Kind: collect.KindElectron, Electron: "44.9.1", Chromium: chromiumOf("44.9.1"),
+				Path: "/Applications/Chat.app", Bundle: collect.BundleFacts{Version: "8.30.0"},
+			}}, nil
+		}
+		o.Casks = func() map[string]bool { return casks }
+		o.Owned = func(string) bool { return owned }
+		s, err := Run(context.Background(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range s.Items {
+			if it.App == "Chat.app" {
+				return it
+			}
+		}
+		t.Fatal("Chat.app was not inspected")
+		return snapshot.Item{}
+	}
+	brewed := map[string]bool{"chat": true}
+
+	one := scan("", brewed, true)
+	if one.CodeVersion != "" || one.Update != resolve.UpdateAvailable || one.AppVersion != "8.30.0" || one.Cask != "chat" {
+		t.Fatalf("one layer, behind: %+v", one)
+	}
+	two := scan("chat-8.34.0.asar", brewed, true)
+	if two.CodeVersion != "8.34.0" || two.Update != resolve.UpdateCurrent || two.AppVersion != "8.30.0" || two.Latest != "8.34.0" {
+		t.Fatalf("two layers, code current: %+v", two)
+	}
+	if two.Version != "44.9.1" {
+		t.Fatalf("its findings are still checked against the bundle's Electron: %+v", two)
+	}
+	if two.Cask != "chat" {
+		t.Fatalf("%+v", two)
+	}
+	if it := scan("chat-8.34.0.asar", nil, true); it.Cask != "" {
+		t.Fatalf("not installed by Homebrew, so Homebrew can't replace it: %+v", it)
+	}
+	if it := scan("chat-8.34.0.asar", brewed, false); it.Cask != "" {
+		t.Fatalf("someone else's bundle would need a password: %+v", it)
 	}
 }

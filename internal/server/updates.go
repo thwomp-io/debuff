@@ -26,6 +26,7 @@ type UpdateRow struct {
 	Card
 	Installed, Latest, How, Button string
 	Formula, Open                  string // what a press does; one of them, or neither when nothing can be done from here
+	Cask                           string // or this: replace the app's bundle through its Homebrew cask
 	Restart                        bool
 }
 
@@ -41,7 +42,26 @@ func formulaCount(rows []UpdateRow) int {
 }
 
 // Primary: this button does the update itself, as opposed to opening where it's done.
-func (u UpdateRow) Primary() bool { return u.Formula != "" }
+func (u UpdateRow) Primary() bool { return u.Formula != "" || u.Cask != "" }
+
+// Method names how the update happens, for the Method column. How says it in full, in the button's tooltip.
+func (u UpdateRow) Method() string {
+	switch {
+	case u.Formula != "":
+		return "Homebrew"
+	case u.Cask != "":
+		return "Homebrew cask"
+	case u.Open == update.SoftwareUpdate:
+		return "Software Update"
+	case u.Open == update.AppStore:
+		return "App Store"
+	case u.Open != "":
+		return "In the app"
+	case u.Facts.InstallerBehind():
+		return "Vendor installer"
+	}
+	return "By hand"
+}
 
 // Unchecked: nothing could look for CVEs in this, so an empty count must not read as none.
 func (u UpdateRow) Unchecked() bool { return !u.Checked() }
@@ -73,12 +93,28 @@ func updateRows(v View) []UpdateRow {
 		out = append(out, u)
 	}
 	for name, f := range v.Apps {
-		if done[name] || f.Update != resolve.UpdateAvailable {
+		if done[name] || (f.Update != resolve.UpdateAvailable && !f.InstallerBehind()) {
 			continue
 		}
-		u := UpdateRow{Installed: f.Version, Latest: f.Latest}
+		// An ordinary update is from the version the app runs. An installer row is about the bundle's.
+		u := UpdateRow{Installed: f.Shown(), Latest: f.Latest}
+		if f.InstallerBehind() {
+			u.Installed = f.Version
+		}
 		u.App, u.Facts = name, f
+		// What the app's own updater can't do, said first: it has already brought the code up to date, and
+		// the bundle that carries the embedded browser is still the old one.
+		behind := ""
+		if f.InstallerBehind() {
+			behind = "The app is current (v" + f.CodeVersion + "). Its installer, which carries the embedded " +
+				"browser, is older, and the app's own updater never replaces it. "
+		}
 		switch {
+		case f.Cask != "" && f.Path != "":
+			u.Cask, u.Button = f.Cask, "Update"
+			u.How = behind + "Homebrew replaces the whole app, then rescans. Quit the app first."
+		case behind != "":
+			u.How = behind + "Download the current installer from its vendor and replace the app."
 		case f.AppStore:
 			u.Open, u.Button, u.How = update.AppStore, "App Store", "Installed from the App Store."
 		case f.Path != "":
@@ -148,7 +184,8 @@ func notListed(v View) (store, unknown []string) {
 type upgrader struct {
 	base    context.Context
 	run     func(context.Context, []string) error
-	after   func() // starts a rescan, so the page catches up by itself
+	cask    func(ctx context.Context, token, app string) error // nil when casks can't be replaced from here
+	after   func()                                             // starts a rescan, so the page catches up by itself
 	mu      sync.Mutex
 	names   []string
 	done    string
@@ -166,6 +203,19 @@ func label(names []string) string {
 
 // start reports false when another upgrade is running.
 func (u *upgrader) start(formulae []string) bool {
+	return u.begin(formulae, "brew upgrade "+strings.Join(formulae, " "), func(ctx context.Context) error {
+		return u.run(ctx, formulae)
+	})
+}
+
+// startCask replaces one app's bundle through its cask. Like start, false when another upgrade is running.
+func (u *upgrader) startCask(token, app string) bool {
+	return u.begin([]string{token}, "brew upgrade --cask "+token, func(ctx context.Context) error {
+		return u.cask(ctx, token, app)
+	})
+}
+
+func (u *upgrader) begin(formulae []string, what string, job func(context.Context) error) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if len(u.names) > 0 || len(formulae) == 0 {
@@ -182,12 +232,12 @@ func (u *upgrader) start(formulae []string) bool {
 					err = fmt.Errorf("%v", r)
 				}
 			}()
-			return u.run(ctx, formulae)
+			return job(ctx)
 		}()
 		u.mu.Lock()
 		u.names = nil
 		if err != nil {
-			u.failure = "brew upgrade " + strings.Join(formulae, " ") + " failed: " + err.Error()
+			u.failure = what + " failed: " + err.Error()
 			if len(formulae) > 1 {
 				u.failure += ". Some may have updated before it stopped; the rescan shows which."
 			}
@@ -271,6 +321,10 @@ func pressHandler(load func() (View, error), up *upgrader, open func(context.Con
 		switch {
 		case row.Formula != "" && up != nil:
 			if !up.start([]string{row.Formula}) { //nolint:contextcheck // the upgrade outlives this press
+				note(refused)
+			}
+		case row.Cask != "" && up != nil && up.cask != nil:
+			if !up.startCask(row.Cask, row.Facts.Path) { //nolint:contextcheck // the upgrade outlives this press
 				note(refused)
 			}
 		case row.Open != "" && open != nil:

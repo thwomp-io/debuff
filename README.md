@@ -1,7 +1,7 @@
 # <img src="docs/assets/icon.svg" alt="" width="36" align="top"> Debuff
 
 A morning check of your own Mac's vulnerability exposure, opened in a browser tab like a mailbox. Each app
-gets a card, ranked by what could actually hurt you, including the bundled runtimes that stock scanners
+gets a row, ranked by what could actually hurt you, including the bundled runtimes that stock scanners
 can't see.
 
 ![A walk through the console on sample data](docs/assets/tour.gif)
@@ -43,22 +43,46 @@ just status        # is it up, and is what's running what's installed?
 
 ## What you see
 
-| Inbox | A finding, opened |
+| Today | An app's page, with a finding opened |
 |---|---|
-| ![Inbox](docs/assets/inbox-light.png) | ![An opened finding](docs/assets/finding-light.png) |
+| ![Today](docs/assets/inbox-light.png) | ![An opened finding](docs/assets/finding-light.png) |
 
 | Updates | On a phone-sized window |
 |---|---|
 | ![Updates page](docs/assets/updates-light.png) | <img src="docs/assets/phone-light.png" alt="Phone layout" width="300"> |
 
-All four are the bundled sample data (`debuff serve --demo`). There is a dark theme too; the page follows your
+| Known exploited, by CVE | Changes |
+|---|---|
+| ![One CVE and the apps that carry it](docs/assets/exploited-light.png) | ![What changed at each scan](docs/assets/changes-light.png) |
+
+| Machine |
+|---|
+| ![Protections, listening ports and launchd jobs](docs/assets/machine-light.png) |
+
+All seven are the bundled sample data (`debuff serve --demo`). There is a dark theme too; the page follows your
 system setting.
 
-- **Inbox**: one card per app with open findings, and a list of everything else on the machine below it.
-  A severity control hides Medium and Low by default; a known-exploited finding always shows.
-- **Updates**: only what has a newer version, most urgent first, each with one action.
-- **Known exploited** and **Confirmed**: the same cards, filtered.
-- The line under the title says what changed since the last scan that found something different.
+Each page is titled with what it lists, and each section is labeled with its count. Facts sit in columns.
+
+- **Today**: two tables. **Time-sensitive updates** lists each app you can act on with its installed and
+  available versions, its exploited, critical and high counts, and the same button it has on Updates.
+  **Waiting on vendor** lists apps already on their newest version, with a bar for how far each one's browser
+  engine trails (longer is further behind) and a red mark for each known-exploited fix it lacks. Everything
+  else on the machine folds under **Other apps**. A severity control hides Medium and Low by default; a
+  known-exploited finding always counts.
+- **Updates**: only what has a newer version, most urgent first: how it updates, the versions, the counts and
+  one action. Apps whose newest version can't be checked are listed under **Not checked for updates**.
+- **Exploited**: by CVE. Each known-exploited CVE once, with every app here that carries it.
+- **Confirmed**: findings an advisory lists for the exact version, by app.
+- **Machine**: how the machine is set up. A grid of protections (FileVault, System Integrity Protection,
+  Gatekeeper, the firewall, automatic updates, XProtect, Remote Login), a table of listening ports with who can
+  reach each, and a table of the launchd jobs that didn't come with macOS, with failing and new ones first.
+  Read-only.
+- **Changes**: what differed at each scan, newest first: versions that moved, apps added and removed, findings
+  closed and new. About a month of history.
+- **An app's page**: its facts in a grid (available version, support, engine, status, exposure), then every
+  finding as a table row that opens to its detail, with a search box for a CVE or a word.
+- Beside each title: what changed since the last scan that found something different.
 
 ## What it checks
 
@@ -110,14 +134,35 @@ More in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) and [SECURITY.md](SECURITY.
 Every command takes `--state-dir DIR` (or `$DEBUFF_STATE_DIR`), so you can try anything against a throwaway
 directory. Tuning what Debuff knows about your apps is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+## Apps in two layers
+
+Some Electron apps update their own code and never their bundle. The bundle under `/Applications` (the vendor's
+"installer") carries Electron, and so the embedded browser; the app's code is an archive it downloads into its
+support folder. After an in-app update the app reports the new version while the bundle, and its Electron, stay
+at the old one. Debuff reads both and keeps them apart:
+
+| Question | Answered by | Fixed by |
+|---|---|---|
+| Is the app up to date? | The code it runs (the newest `<name>-<version>.asar` in its support folder, when ahead of the bundle) | The app's own updater |
+| Is its embedded browser carrying known vulnerabilities? | The bundle's Electron, which is what findings are checked against | A new bundle: the vendor's installer, or its Homebrew cask |
+
+- An app's row shows the version the app runs, and tags the older installer when there is one.
+- An app whose code is current and whose installer is behind is listed under Updates with the reason. Its own
+  updater can't help, so the row never offers to open it.
+- When Homebrew installed the app and its cask is only the app, the row's button replaces the bundle
+  (`brew upgrade --cask --greedy`, since Homebrew otherwise skips a cask that updates itself). Quit the app first.
+- A new installer only helps as far as the vendor has moved Electron. Findings that remain are the vendor's to fix.
+
 ## Limits
 
 - macOS only.
 - Coverage is partial and the page says where: App Store apps, and apps with no registry entry, have no CVE
   source yet.
 - Inferred findings are upper bounds, often large ones for an app on an old Electron line.
-- Homebrew casks are never upgraded from the page. A cask's uninstall step can quit a running app before an
-  install that then needs `sudo`. The button opens the app instead.
+- Most Homebrew casks are not upgraded from the page. A cask's removal step runs before its install, so one that
+  then needs `sudo`, or that quits a running app, can leave things worse. The button opens the app instead. The
+  exception is narrow: a cask Homebrew installed that carries nothing but the app, into a bundle you own, with
+  the app closed.
 - It reports. What you do about a finding is your call.
 
 ## Contributing

@@ -19,8 +19,10 @@
    below for what is read from those files.
 6. **Checks for updates**: `brew outdated`, the result of Software Update's own background check, and
    Homebrew's cask catalog for app versions.
-7. **Marks and scores** findings against CISA's Known Exploited Vulnerabilities list and EPSS.
-8. **Writes one gzipped snapshot** to the data directory, prunes old snapshots and unused icons, and trims
+7. **Reads the machine's settings**: the protections that are on, what is listening, and the launchd jobs
+   other software installed. See "The Machine page" below.
+8. **Marks and scores** findings against CISA's Known Exploited Vulnerabilities list and EPSS.
+9. **Writes one gzipped snapshot** to the data directory, prunes old snapshots and unused icons, and trims
    the logs.
 
 A source that fails makes the scan weaker, not wrong. It is recorded in the snapshot and named in a banner
@@ -34,13 +36,51 @@ on the page. It never reads as "no findings".
 | Inferred | The version is older than the fix, and no sign of the fix was found. An upper bound |
 | Doubtful | The advisory seems to describe another project. Hidden unless the severity control is on All |
 
-A card's exploited count says how many are confirmed, because most bundled-runtime findings are inferred.
+An app's page says how many of its exploited findings are confirmed, because most bundled-runtime findings are inferred.
 
 ## Ranking
 
-Cards are ordered by: any known-exploited finding, then the app's exposure (how much untrusted content it
-handles, 1 to 3), then its top EPSS score, then its count of Critical findings. Rows inside a card are
+Apps are ordered by: any known-exploited finding, then the app's exposure (how much untrusted content it
+handles, 1 to 3), then its top EPSS score, then its count of Critical findings. An app's findings are
 ordered by known exploited, severity, then EPSS. An unrated finding counts as Medium.
+
+## Act on, or wait
+
+Today splits apps with findings in two. An app is **waiting on the vendor** when it is on the newest
+version Homebrew lists, or is a formula Homebrew has nothing newer for. There is nothing to install, so it is listed
+under Waiting on vendor. Everything else is time-sensitive: an update exists, the app's installer trails its own code, or
+its newest version is unknown. Unknown never counts as waiting.
+
+The bar in a waiting app's "Engine behind" column is a year wide. Its left end is the newest fix any finding
+in the scan names, which stands for the current engine; its length is how far back the app's oldest open fix
+sits, so a longer bar is further behind, and an engine more than a year old fills it. A red mark inside the
+bar is a known-exploited fix released after the engine stopped, which the app therefore lacks.
+
+The bar at the top counts what each page lists: apps to act on, distinct known-exploited CVEs, confirmed findings.
+
+## Changes
+
+Each kept scan is compared with the one before it that found something different. Scans that found the same
+thing are one state, dated from the first of them. Findings are counted at High and above, plus anything known
+exploited. A Homebrew formula is only listed while an advisory is open on it, so one appearing or disappearing
+is shown as findings opening or closing, never as an install or a removal. History goes back as far as
+snapshots are kept: about 30 days.
+
+## The Machine page
+
+| Section | Read from | Limits |
+|---|---|---|
+| Protections | `fdesetup status`, `csrutil status`, `spctl --status`, the firewall's `socketfilterfw --getglobalstate`, Software Update's preferences, XProtect's version, `launchctl print-disabled system` for Remote Login, the boot time | A setting that can't be read is shown as "Couldn't tell", never as on |
+| Listening | `lsof -nP -iTCP -sTCP:LISTEN` and each process's path from `ps` | This user's processes only. Ports the system holds, such as SSH's, need root to see |
+| Starts by itself | The plists in `~/Library/LaunchAgents`, `/Library/LaunchAgents` and `/Library/LaunchDaemons`, and `launchctl print` for this user's jobs | A root daemon's state needs root. Login items aren't read: macOS asks for permission to list them |
+
+A port is tagged when it listens on every interface. The firewall being off is counted as needing a look only
+when something does. A job is failing when it isn't running and its last run exited non-zero; a running
+service's last exit is from the run before. A job is new when the last scan that found something different
+didn't have it. New and removed jobs also appear on Changes, and make a scan count as different. What is
+listening does not: it moves all day.
+
+Nothing on the page changes a setting or runs anything but the read-only commands above.
 
 ## What is read from agent configs
 

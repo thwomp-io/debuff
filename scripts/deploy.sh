@@ -37,21 +37,16 @@ fi
 # A new file then a rename: overwriting a running binary in place gets it killed on macOS.
 cp "$new" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN"
 
-restart() {
-	if ! loaded; then
-		launchctl bootstrap "$DOMAIN" "$PLIST"
-	else
-		launchctl kickstart -k "$DOMAIN/$LABEL"
-	fi
-}
 if ! cmp -s "$rendered" "$PLIST"; then
 	loaded && launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null
 	for _ in $(seq 1 20); do loaded || break; sleep 0.25; done
 	cp "$rendered" "$PLIST"
 fi
-restart
+# A fresh registration, never a restart: the binary changed (see reload in lib.sh).
+reload "$LABEL" "$PLIST"
 
-# The daily scan. It runs whatever binary is installed, so only a change to its plist needs a reload.
+# The daily scan. Re-registered on every deploy, since it runs the binary just replaced: left registered, its
+# next 06:00 start is refused and nothing retries it.
 install_schedule() {
 	local rendered
 	rendered=$(mktemp)
@@ -60,13 +55,9 @@ install_schedule() {
 		rm -f "$rendered"
 		return 1
 	}
-	if ! cmp -s "$rendered" "$SCAN_PLIST"; then
-		scan_loaded && launchctl bootout "$DOMAIN/$SCAN_LABEL" 2>/dev/null
-		for _ in $(seq 1 20); do scan_loaded || break; sleep 0.25; done
-		cp "$rendered" "$SCAN_PLIST"
-	fi
+	cmp -s "$rendered" "$SCAN_PLIST" || cp "$rendered" "$SCAN_PLIST"
 	rm -f "$rendered"
-	scan_loaded || launchctl bootstrap "$DOMAIN" "$SCAN_PLIST"
+	reload "$SCAN_LABEL" "$SCAN_PLIST"
 }
 
 if wait_for_version "$want"; then

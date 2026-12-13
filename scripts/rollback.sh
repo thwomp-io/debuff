@@ -13,7 +13,9 @@ want=$("$PREV" version) || {
 	exit 1
 }
 mv -f "$BIN" "$BIN.swap" && mv -f "$PREV" "$BIN" && mv -f "$BIN.swap" "$PREV"
-launchctl kickstart -k "$DOMAIN/$LABEL" || exit 1
+# The binary changed under both jobs, so both are registered again (see reload in lib.sh).
+reload "$LABEL" "$PLIST" || exit 1
+[ -f "$SCAN_PLIST" ] && { reload "$SCAN_LABEL" "$SCAN_PLIST" || exit 1; }
 if wait_for_version "$want"; then
 	echo "✓ rolled back to $want"
 	exit 0

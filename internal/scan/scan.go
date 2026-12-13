@@ -46,12 +46,19 @@ type Options struct {
 	AgentTools func() ([]collect.AgentTool, []string)
 	Outdated   func(context.Context) ([]collect.Pending, error)
 	System     func(context.Context) ([]collect.Pending, error)
+	// Casks names the casks Homebrew installed, and Owned says whether this user owns a bundle. Together they
+	// decide whether a bundle may be replaced from the page.
+	Casks func() map[string]bool
+	Owned func(path string) bool
+	// Machine reads how the machine is set up. It names what it couldn't read.
+	Machine func(ctx context.Context, now time.Time) (*snapshot.Machine, []string)
 }
 
 type run struct {
 	Options
 	sources []snapshot.Source
 	catalog resolve.Catalog
+	casks   map[string]bool
 }
 
 func (r *run) source(name string, err error, okDetail string) {
@@ -104,11 +111,23 @@ func Run(ctx context.Context, o Options) (snapshot.Snapshot, error) {
 	if r.AgentTools == nil {
 		r.AgentTools = func() ([]collect.AgentTool, []string) { return collect.AgentTools(r.Home) }
 	}
+	if r.Casks == nil {
+		r.Casks = collect.InstalledCasks
+	}
+	if r.Owned == nil {
+		r.Owned = collect.OwnedByUser
+	}
+	r.casks = r.Casks()
 	if r.Outdated == nil {
 		r.Outdated = collect.Outdated
 	}
 	if r.System == nil {
 		r.System = collect.SystemUpdates
+	}
+	if r.Machine == nil {
+		r.Machine = func(ctx context.Context, now time.Time) (*snapshot.Machine, []string) {
+			return readMachine(ctx, r.Home, now)
+		}
 	}
 	now := r.Now()
 	host, _ := os.Hostname()
@@ -156,6 +175,17 @@ func Run(ctx context.Context, o Options) (snapshot.Snapshot, error) {
 	s.Items = append(s.Items, items...)
 	s.Findings = append(s.Findings, found...)
 	s.Pending = r.pending(ctx, s.Items)
+	r.say("this machine's settings")
+	var gaps []string
+	s.Machine, gaps = r.Machine(ctx, now)
+	if len(gaps) > 0 {
+		r.sources = append(r.sources, snapshot.Source{Name: "This machine's settings", Status: "failed", Detail: strings.Join(gaps, "; ")})
+	} else if s.Machine != nil {
+		r.sources = append(r.sources, snapshot.Source{
+			Name: "This machine's settings", Status: "ok",
+			Detail: fmt.Sprintf("%d settings, %d listeners, %d launchd jobs", len(s.Machine.Checks), len(s.Machine.Listeners), len(s.Machine.Jobs)),
+		})
+	}
 	r.scoreEPSS(ctx, s.Findings)
 	s.Sources = r.sources
 	return s, nil
@@ -453,7 +483,16 @@ func (r *run) resolveRuntime(ctx context.Context, rt collect.Runtime, e resolve.
 	if rt.Kind == collect.KindElectron {
 		item.Path = rt.Path // a browser's Path is a cache directory, not something to open
 	}
-	item.Latest, item.Update = r.catalog.Update(rt.App, rt.Bundle.Version)
+	running := rt.Bundle.Version
+	if rt.Kind == collect.KindElectron {
+		if item.CodeVersion = collect.CodeVersion(r.Home, rt.App, rt.Bundle.Version); item.CodeVersion != "" {
+			running = item.CodeVersion
+		}
+		if cask, appOnly := r.catalog.CaskFor(rt.App); appOnly && r.casks[cask] && r.Owned(rt.Path) {
+			item.Cask = cask
+		}
+	}
+	item.Latest, item.Update = r.catalog.Update(rt.App, running)
 	item.Exposure, item.ExposureWhy = 2, "Not assessed yet"
 	if rt.Kind == collect.KindBrowser {
 		item.Exposure, item.ExposureWhy = 3, "Agent browser: loads whatever it's pointed at while launched"

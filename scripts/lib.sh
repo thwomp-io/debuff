@@ -16,6 +16,19 @@ loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
 
 scan_loaded() { launchctl print "$DOMAIN/$SCAN_LABEL" >/dev/null 2>&1; }
 
+# reload LABEL PLIST: drop the job and register it again. A binary replaced under a registered job keeps
+# the old one's launch constraint: a hand start still works, but the next timed start is refused for code
+# signing ("spawn failed") and never retried. Only a fresh registration records the new binary.
+reload() {
+	local label=$1 plist=$2 i
+	launchctl bootout "$DOMAIN/$label" 2>/dev/null
+	for i in $(seq 1 20); do launchctl print "$DOMAIN/$label" >/dev/null 2>&1 || break; sleep 0.25; done
+	launchctl bootstrap "$DOMAIN" "$plist"
+}
+
+# job_state LABEL: launchd's word for the job, such as "running" or "spawn failed".
+job_state() { launchctl print "$DOMAIN/$1" 2>/dev/null | sed -nE 's/^[[:space:]]*job state = (.*)/\1/p' | head -1; }
+
 served_version() {
 	curl -fsS --max-time 2 "http://$ADDR/healthz" 2>/dev/null | sed -nE 's/.*"status":"ok".*"version":"([^"]+)".*/\1/p'
 }

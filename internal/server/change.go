@@ -12,6 +12,8 @@ type Previous struct {
 	Rows      []Row
 	Apps      map[string]AppFacts
 	ScannedAt time.Time
+	// Jobs names the launchd jobs that scan saw. Nil when it didn't read them.
+	Jobs map[string]bool
 }
 
 // Change is what differs from the last scan that found something else, under the same view and severity setting as the page. A finding

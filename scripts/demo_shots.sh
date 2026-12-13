@@ -22,7 +22,7 @@ done
 out=dist/shots
 # Sample data only, so these are safe under the repo. Real scans go through `just shot`, into the data dir.
 url="$url/?token=$(cat "$tmp/state/token")&x="
-open=".findings summary||.row summary"
+open=".row summary"
 source "$root/scripts/playwright.sh"
 # Sample data's rescan pretends for longer than a press waits, so this also proves the scanning state.
 node scripts/press.mjs "$PLAYWRIGHT_DIR" "$url" "$out/rescan-done-dark.png" expect-scanning
@@ -36,14 +36,24 @@ scripts/shot.sh "$url&view=updates" "$out/updates-phone-dark.png" phone dark
 scripts/shot.sh "$url&sample=many" "$out/many-dark.png" 2555x1209 dark
 scripts/shot.sh "$url&sample=many" "$out/many-laptop-light.png" desktop light
 scripts/shot.sh "$url&sample=many" "$out/many-phone-dark.png" phone dark
-scripts/shot.sh "$url&sample=many" "$out/many-open-light.png" 2555x1209 light ".card:nth-child(2) .findings summary"
-scripts/shot.sh "$url" "$out/inbox-light.png" 2555x1209 light
+scripts/shot.sh "$url&sample=many&app=Example+Chat" "$out/many-open-light.png" 2555x1209 light ".row summary"
+scripts/shot.sh "$url" "$out/inbox-light.png" desktop light
 scripts/shot.sh "$url" "$out/laptop-dark.png" desktop dark
 scripts/shot.sh "$url" "$out/laptop-light.png" desktop light
 scripts/shot.sh "$url" "$out/phone-light.png" phone light
-scripts/shot.sh "$url" "$out/row-open-light.png" desktop light "$open"
+scripts/shot.sh "$url&app=Example+Mail&min=all" "$out/row-open-light.png" desktop light "$open"
 scripts/shot.sh "$url&min=all" "$out/all-dark.png" desktop dark
 scripts/shot.sh "$url&app=Example+Mail&min=all" "$out/app-dark.png" desktop dark
 scripts/shot.sh "$url" "$out/phone-dark.png" phone dark
-scripts/shot.sh "$url" "$out/phone-open-light.png" phone light "$open"
+scripts/shot.sh "$url&app=Example+Mail&min=all" "$out/phone-open-light.png" phone light "$open"
 scripts/shot.sh "$url&view=exploited" "$out/exploited-dark.png" desktop dark
+scripts/shot.sh "$url&view=exploited" "$out/exploited-light.png" desktop light
+scripts/shot.sh "$url&view=exploited" "$out/exploited-phone-light.png" phone light
+scripts/shot.sh "$url&view=machine" "$out/machine-light.png" 1440x1500 light
+scripts/shot.sh "$url&view=machine" "$out/machine-dark.png" desktop dark
+scripts/shot.sh "$url&view=machine" "$out/machine-phone-light.png" phone light
+scripts/shot.sh "$url&view=changes" "$out/changes-light.png" desktop light
+scripts/shot.sh "$url&view=changes" "$out/changes-dark.png" desktop dark
+scripts/shot.sh "$url&view=changes" "$out/changes-phone-dark.png" phone dark
+scripts/shot.sh "$url&app=Example+Mail&min=all&q=example+de" "$out/search-light.png" desktop light
+scripts/shot.sh "$url&app=Example+Mail&min=all&q=example+de" "$out/search-phone-dark.png" phone dark

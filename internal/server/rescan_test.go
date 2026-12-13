@@ -252,12 +252,16 @@ func TestChangeSaysWhatClosedAndWhatsNew(t *testing.T) {
 		map[string]AppFacts{"A": {Version: "1.0"}, "Gone.app": {}},
 		map[string]AppFacts{"A": {Version: "2.0"}}), "")
 	for _, want := range []string{
-		"Since the scan at Jan 2, 3:04 PM", "<b>2 closed</b>", "<b>1 new</b>", "exploited 2 → 0", "Gone removed",
-		"v1.0 → v2.0", "1 closed, 1 new",
+		"Since Jan 2, 3:04 PM: <b>2</b> closed, <b>1</b> new, exploited 2 → <b>0</b>, Gone removed",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	// One app's part of it is on its own page.
+	app := loaded(t, changeView(prev, now, map[string]AppFacts{"A": {Version: "1.0"}, "Gone.app": {}}, map[string]AppFacts{"A": {Version: "2.0"}}), "?app=A")
+	if !strings.Contains(app, `<dt>Last change</dt><dd><span class="mono">1.0</span> → <span class="mono">2.0</span>, 1 closed, 1 new</dd>`) {
+		t.Error("the app's page says what changed for it")
 	}
 }
 
@@ -265,14 +269,12 @@ func TestFindingsAreCollapsedOnACardAndOpenOnAnAppsPage(t *testing.T) {
 	rows := []Row{{App: "A", CVE: "CVE-1", Severity: "High", Label: "Inferred"}}
 	v := View{Scanned: true, ScannedAt: time.Now(), Rows: rows, Apps: map[string]AppFacts{"A": {Kind: kindApp, Why: "It handles things"}}}
 	body := loaded(t, v, "")
-	if !strings.Contains(body, `<details class="findings">`) || strings.Contains(body, `<details class="findings" open`) {
-		t.Fatal("a card's findings start closed")
+	if strings.Contains(body, "CVE-1") || !strings.Contains(body, `<a href="/?app=A"><span class="app">`) || !strings.Contains(body, `<td class="r">1</td>`) {
+		t.Fatal("today says how much is open and links to the app; the findings themselves are on its page")
 	}
-	if !strings.Contains(body, "1 finding<") || !strings.Contains(body, "CVE-1") {
-		t.Fatal("the count shows, and the rows are there to open")
-	}
-	if !strings.Contains(body, "It handles things") || !strings.Contains(body, "<b>1</b><span>high</span>") {
-		t.Fatal("what matters shows without opening anything")
+	body = loaded(t, v, "?app=A")
+	if !strings.Contains(body, "CVE-1") || !strings.Contains(body, "It handles things") || !strings.Contains(body, `Findings <span class="n">1</span>`) {
+		t.Fatal("the app's page has its findings and what matters about it")
 	}
 	if page := loaded(t, v, "?app=A"); strings.Contains(page, `class="findings"`) || !strings.Contains(page, "CVE-1") {
 		t.Fatal("an app's own page shows them outright")
@@ -283,7 +285,7 @@ func TestNoChangeIsSaid(t *testing.T) {
 	rows := []Row{{App: "A", CVE: "CVE-1", Severity: "High", Label: "Inferred"}}
 	apps := map[string]AppFacts{"A": {Version: "1.0"}}
 	body := loaded(t, changeView(rows, rows, apps, apps), "")
-	if !strings.Contains(body, "No change in findings since the scan at") || strings.Contains(body, `class="changed"`) {
+	if !strings.Contains(body, "<span>No change since Jan 2, 3:04 PM</span>") || strings.Contains(body, "closed") {
 		t.Fatal(body)
 	}
 }
@@ -293,10 +295,10 @@ func TestChangeFollowsTheSeveritySetting(t *testing.T) {
 	high := Row{App: "A", CVE: "CVE-HIGH", Severity: "High", Label: "Inferred"}
 	apps := map[string]AppFacts{"A": {}}
 	v := changeView([]Row{low, high}, []Row{high}, apps, apps)
-	if !strings.Contains(loaded(t, v, ""), "No change in findings") {
+	if !strings.Contains(loaded(t, v, ""), "No change since") {
 		t.Fatal("a Low that closed isn't a change at High+")
 	}
-	if !strings.Contains(loaded(t, v, "?min=all"), "<b>1 closed</b>") {
+	if !strings.Contains(loaded(t, v, "?min=all"), "<b>1</b> closed") {
 		t.Fatal("it is at All")
 	}
 }
@@ -305,7 +307,7 @@ func TestAnAppWithNothingLeftAtThisSettingIsntRemoved(t *testing.T) {
 	high := Row{App: "A", CVE: "CVE-1", Severity: "High", Label: "Inferred"}
 	apps := map[string]AppFacts{"A": {}}
 	body := loaded(t, changeView([]Row{high}, nil, apps, apps), "")
-	if strings.Contains(body, "removed") || !strings.Contains(body, "<b>1 closed</b>") {
+	if strings.Contains(body, "removed") || !strings.Contains(body, "<b>1</b> closed") {
 		t.Fatal(body)
 	}
 }
@@ -333,7 +335,7 @@ func TestARescanThatFindsTheSameKeepsTheNews(t *testing.T) {
 	if err != nil || v.Previous == nil || len(v.Previous.Rows) != 2 || len(v.Rows) != 1 {
 		t.Fatalf("%+v %v", v.Previous, err)
 	}
-	if body := loaded(t, v, ""); !strings.Contains(body, "Since the scan at") || !strings.Contains(body, "<b>1 closed</b>") {
+	if body := loaded(t, v, ""); !strings.Contains(body, "<span>Since ") || !strings.Contains(body, "<b>1</b> closed") {
 		t.Fatal(body)
 	}
 	write(base.Add(2*time.Hour), "CVE-2")
@@ -342,10 +344,10 @@ func TestARescanThatFindsTheSameKeepsTheNews(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := loaded(t, v, "")
-	if !strings.Contains(body, "<b>1 closed</b>") {
+	if !strings.Contains(body, "<b>1</b> closed") {
 		t.Fatal("an identical rescan erased what changed")
 	}
-	if !strings.Contains(body, "No change since the scan at") {
+	if !strings.Contains(body, "<span>No change since ") {
 		t.Fatal("it should say this press found nothing new")
 	}
 }
@@ -353,7 +355,7 @@ func TestARescanThatFindsTheSameKeepsTheNews(t *testing.T) {
 func TestRepeatedScansOfAnUnchangedMachineSaySo(t *testing.T) {
 	rows := []Row{{App: "A", CVE: "CVE-1", Severity: "High", Label: "Inferred"}}
 	body := loaded(t, View{Scanned: true, ScannedAt: time.Now(), Rows: rows, UnchangedSince: time.Now().Add(-time.Hour)}, "")
-	if !strings.Contains(body, "No change in findings since the scan at") {
+	if !strings.Contains(body, "<span>No change since ") {
 		t.Fatal(body)
 	}
 }
@@ -455,17 +457,17 @@ func TestEverythingElseIsListedAndNeverReadsAsClean(t *testing.T) {
 		"MCP: moving": {Kind: kindAgentTool, Note: "Unpinned: runs whatever is newest each time it starts"},
 	}}
 	body := loaded(t, v, "")
-	section := body[strings.Index(body, "Also on this machine"):]
+	section := body[strings.Index(body, `<details class="others"`):]
 	if strings.Contains(section, "Carded") {
 		t.Fatal("an app with a card isn't listed again")
 	}
-	split := strings.Index(section, "<h4>No CVE source</h4>")
+	split := strings.Index(section, "<h3>Not checked for CVEs")
 	if split < 0 {
 		t.Fatal("what couldn't be checked must be named")
 	}
 	checked, unchecked := section[:split], section[split:]
-	if !strings.Contains(unchecked, "doesn't make them clean") {
-		t.Fatal("the group must say what it means")
+	if strings.Contains(unchecked, "Checked, none") {
+		t.Fatal("the label alone must say these weren't checked")
 	}
 	for _, name := range []string{"Scanned", "Agent"} {
 		if !strings.Contains(checked, ">"+name) {
@@ -480,7 +482,7 @@ func TestEverythingElseIsListedAndNeverReadsAsClean(t *testing.T) {
 	if strings.Index(unchecked, ">Zed") > strings.Index(unchecked, ">Alpha") {
 		t.Fatal("something to update comes first")
 	}
-	if !strings.Contains(unchecked, "v2.0 available") || !strings.Contains(unchecked, "Unpinned") {
+	if !strings.Contains(unchecked, `2.0</span> available`) || !strings.Contains(unchecked, "Unpinned") {
 		t.Fatal("the update and the note should show")
 	}
 	if strings.Contains(section, ">latest<") {

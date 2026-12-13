@@ -21,18 +21,23 @@ type View struct {
 	// UnchangedSince is the earliest scan that already said the same as this one. Zero if this is the first.
 	UnchangedSince time.Time
 	Pending        []snapshot.Pending
+	// History says what changed at each scan that differed from the one before, newest first. It reads every
+	// kept scan, so it is worked out when the Changes page asks and not before. Nil when there is none to read.
+	History func() ([]HistoryEntry, error)
+	// Machine is how the machine is set up. Nil when the scan is from before that was read.
+	Machine *snapshot.Machine
 }
 
 // FromSnapshot turns a scan into rows, and the things it inspected into app facts.
 func FromSnapshot(s snapshot.Snapshot) View {
-	v := View{Scanned: true, ScannedAt: s.ScannedAt, Degraded: s.Degraded(), Apps: map[string]AppFacts{}, Pending: s.Pending}
+	v := View{Scanned: true, ScannedAt: s.ScannedAt, Degraded: s.Degraded(), Apps: map[string]AppFacts{}, Pending: s.Pending, Machine: s.Machine}
 	for _, it := range s.Items {
 		v.Apps[it.App] = AppFacts{
 			Kind: it.Kind, Stack: it.Version, Runtime: it.Runtime, Version: it.AppVersion,
 			LastOpened: it.LastOpened, Updated: it.Updated, Why: it.ExposureWhy, Note: it.Note,
 			Exposure: it.Exposure, Running: it.Running, Unsupported: it.Unsupported,
 			Latest: it.Latest, Update: it.Update, Icon: it.Icon, CVESource: it.CVESource,
-			Path: it.Path, AppStore: it.AppStore,
+			Path: it.Path, AppStore: it.AppStore, CodeVersion: it.CodeVersion, Cask: it.Cask,
 		}
 	}
 	for _, f := range s.Findings {
@@ -102,8 +107,11 @@ func LatestLoader(dir string) func() (View, error) {
 		v.UnchangedSince = h.Since
 		if h.Previous != nil {
 			o := FromSnapshot(*h.Previous)
-			v.Previous = &Previous{Rows: o.Rows, Apps: o.Apps, ScannedAt: o.ScannedAt}
+			v.Previous = &Previous{Rows: o.Rows, Apps: o.Apps, ScannedAt: o.ScannedAt, Jobs: jobSet(o.Machine)}
 		}
+		v.History = sync.OnceValues(func() ([]HistoryEntry, error) {
+			return BuildHistory(func(fn func(snapshot.Snapshot) bool) error { return snapshot.Walk(dir, fn) })
+		})
 		path, modTime, cached = p, fi.ModTime(), v
 		return cached, nil
 	}

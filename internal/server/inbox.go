@@ -37,6 +37,25 @@ type AppFacts struct {
 	Running, Unsupported bool
 	Path                 string // its bundle; empty when there's nothing to open
 	AppStore             bool   // the App Store is the only thing that updates it
+	// CodeVersion: the app's code, when it updated that without replacing its bundle. Then Version is only the
+	// bundle's (the vendor's "installer"), and the bundle is what carries the runtime the findings are in.
+	CodeVersion string
+	Cask        string // the Homebrew cask that may replace this bundle from here; empty when none safely can
+}
+
+// Shown is the version a person would call the app's: its code's when that moved ahead of the bundle.
+func (f AppFacts) Shown() string {
+	if f.CodeVersion != "" {
+		return f.CodeVersion
+	}
+	return f.Version
+}
+
+// InstallerBehind: the app's code is current, and the bundle it runs in is an older release than the newest
+// one. The app's own updater will never close that gap; only a new bundle does.
+func (f AppFacts) InstallerBehind() bool {
+	return f.CodeVersion != "" && f.Update == resolve.UpdateCurrent && f.Latest != "" &&
+		resolve.CompareVersions(f.Version, f.Latest) < 0
 }
 
 // The kinds with a line of their own on a card.
@@ -82,8 +101,12 @@ type Card struct {
 	Count, Exploited, ExploitedSure  int
 	Critical, High                   int
 	Change                           CardChange
-	Rows                             []Row
-	score                            float64
+	// Lag draws how far its engine trails. Nil when there is nothing to measure.
+	Lag *Lag
+	// Action is its row on the Updates page, when it has one, so the same button can sit beside it here.
+	Action *UpdateRow
+	Rows   []Row
+	score  float64
 }
 
 // Name is the app without its bundle suffix.
@@ -157,6 +180,31 @@ func (c Card) Current() bool { return c.Facts.Update == resolve.UpdateCurrent }
 
 // UpdateUnknown: nothing could say, which must not read as up to date.
 func (c Card) UpdateUnknown() bool { return c.Facts.Update == "" && c.Facts.Kind != "" }
+
+// Waiting: there is no newer version to install, so its findings stay open until its vendor ships one. A formula
+// with no update listed counts: Homebrew was asked, and had nothing newer. An app whose installer trails its own
+// code is not waiting, since replacing the installer is something to do.
+func (c Card) Waiting() bool {
+	if c.Facts.Kind == kindHomebrew && c.Facts.Update == "" {
+		return true
+	}
+	return c.Current() && !c.Facts.InstallerBehind()
+}
+
+// WaitingOn says, in a line, what the vendor would have to ship.
+func (c Card) WaitingOn() string {
+	if c.Facts.Kind == kindHomebrew {
+		return "Homebrew lists nothing newer"
+	}
+	built := c.BuiltOn()
+	switch {
+	case built != "" && c.Behind != "":
+		return built + ", behind since " + c.Behind
+	case built != "":
+		return built
+	}
+	return "On the newest version listed"
+}
 
 // BuiltOn names the runtime it carries.
 func (c Card) BuiltOn() string {
@@ -324,7 +372,7 @@ func labelSummary(rows []Row) string {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[l], strings.ToLower(l)))
 		}
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, ", ")
 }
 
 // viewDef is one entry in the left panel.
@@ -334,10 +382,17 @@ type viewDef struct {
 }
 
 var views = []viewDef{
-	{"inbox", "Inbox", func(Row) bool { return true }},
-	{"exploited", "Known exploited", func(r Row) bool { return r.KEV }},
+	{"inbox", "Today", func(Row) bool { return true }},
+	{exploitedView, "Exploited", func(r Row) bool { return r.KEV }},
 	{"confirmed", "Confirmed", func(r Row) bool { return r.Label == "Confirmed" }},
 }
+
+const (
+	exploitedView = "exploited"
+	changesView   = "changes"
+	// The longest search worth honoring; anything past it is cut, not refused.
+	maxQuery = 100
+)
 
 // severityFilter is one setting of the severity toggle.
 type severityFilter struct {
@@ -363,8 +418,14 @@ func (f severityFilter) keeps(r Row) bool {
 	return !r.Absent && severityRank(r.Severity) >= f.floor
 }
 
-func link(view, filter, app string) string {
+func link(view, filter, app string) string { return linkQ(view, filter, app, "") }
+
+// linkQ is link with a search kept, for the controls on a page that is being searched.
+func linkQ(view, filter, app, search string) string {
 	q := url.Values{}
+	if search != "" {
+		q.Set("q", search)
+	}
 	if view != views[0].key {
 		q.Set("view", view)
 	}
@@ -395,13 +456,29 @@ type navItem struct {
 }
 
 type pageData struct {
-	Title, Version                         string
-	Demo, Scanned                          bool
-	ScannedAt                              string
-	Degraded                               []string
-	BackHref                               string
-	Views, Filters                         []navItem
-	Cards                                  []Card
+	Title, Version string
+	Demo, Scanned  bool
+	ScannedAt      string
+	Degraded       []string
+	BackHref       string
+	Views, Filters []navItem
+	Cards          []Card
+	// Waiting is the cards with nothing to install, one line each, apart from the ones to act on.
+	Waiting []Card
+	// CVEs is the page by CVE instead of by app, on the views that read better that way.
+	CVEs                []CVEGroup
+	OnMachine           bool
+	Machine             *MachinePage
+	OnChanges           bool
+	History             []HistoryEntry
+	HistoryFailure      string
+	Query, Matching     string
+	Searchable, Inboxed bool
+	ClearSearch         string
+	UpdateCount         int
+	// Sub sits beside the page's title: a fact about the page as a whole, such as the machine's macOS.
+	Sub                                    string
+	OtherCount                             int
 	Hidden                                 int
 	FilterNote, ShowAll                    string
 	EmptyTitle, EmptyBody                  string
@@ -421,8 +498,15 @@ type pageData struct {
 
 // buildPage applies the requested view and severity floor. Unknown values fall back to the defaults,
 // never an error page. Counts reflect the filter, and Hidden says what it took out.
-func buildPage(version, requested, floor, app string, demo bool, v View) pageData {
+func buildPage(version, requested, floor, app, search string, demo bool, v View) pageData {
 	rows := v.Rows
+	if len(search) > maxQuery {
+		search = search[:maxQuery]
+	}
+	search = strings.TrimSpace(search)
+	if app == "" {
+		search = "" // only an app's own page has a search box
+	}
 	current := views[0]
 	for _, v := range views {
 		if v.key == requested {
@@ -438,7 +522,8 @@ func buildPage(version, requested, floor, app string, demo bool, v View) pageDat
 	d := pageData{
 		CurrentView: current.key, CurrentFilter: filter.key, CurrentApp: app,
 		Title: current.name, Version: version, Demo: demo, FilterNote: filter.note,
-		ShowAll: link(current.key, "all", app), Scanned: v.Scanned, Degraded: v.Degraded,
+		ShowAll: linkQ(current.key, "all", app, search), Scanned: v.Scanned, Degraded: v.Degraded,
+		Query: search, Searchable: app != "", ClearSearch: link(current.key, filter.key, app),
 	}
 	if v.Scanned {
 		d.ScannedAt = v.ScannedAt.Local().Format("Jan 2, 3:04 PM")
@@ -446,18 +531,82 @@ func buildPage(version, requested, floor, app string, demo bool, v View) pageDat
 	if app != "" {
 		d.Title, d.BackHref = strings.TrimSuffix(app, ".app"), link(current.key, filter.key, "")
 	}
+	// The oldest open fix describes an app whatever the page is showing, and the waiting line needs it.
+	oldest := oldestOpen(rows)
+	behind := func(cs []Card) {
+		for i := range cs {
+			if o := oldest[cs[i].App]; o != "" {
+				cs[i].Behind = monthYear(o)
+			}
+		}
+	}
 	for _, vd := range views {
-		n := 0
+		var kept []Row
 		for _, r := range rows {
 			if vd.match(r) && filter.keeps(r) {
-				n++
+				kept = append(kept, r)
 			}
+		}
+		// Each count is of the thing its page lists: apps to act on, distinct CVEs, findings.
+		n := len(kept)
+		switch vd.key {
+		case views[0].key:
+			n = 0
+			for _, c := range cards(kept, v.Apps) {
+				if !c.Waiting() {
+					n++
+				}
+			}
+		case exploitedView:
+			seen := map[string]bool{}
+			for _, r := range kept {
+				seen[r.CVE] = true
+			}
+			n = len(seen)
 		}
 		d.Views = append(d.Views, navItem{Name: vd.name, Href: link(vd.key, filter.key, ""), Count: n, Current: vd.key == current.key && app == ""})
 	}
 	updates := updateRows(v)
+	d.UpdateCount = len(updates)
 	onUpdates := requested == updatesView && app == ""
 	d.Views = slices.Insert(d.Views, 1, navItem{Name: "Updates", Href: link(updatesView, filter.key, ""), Count: len(updates), Current: onUpdates})
+	machine := machinePage(v)
+	onMachine := requested == machineView && app == ""
+	item := navItem{Name: "Machine", Href: link(machineView, filter.key, ""), Current: onMachine}
+	if machine != nil {
+		item.Count = machine.Attention
+	}
+	d.Views = append(d.Views, item)
+	onChanges := requested == changesView && app == ""
+	d.Views = append(d.Views, navItem{Name: "Changes", Href: link(changesView, filter.key, ""), Current: onChanges})
+	if onMachine {
+		d.Views[0].Current = false
+		d.OnMachine, d.Machine, d.Title, d.CurrentView = true, machine, "Machine", machineView
+		d.Sub = machine.Summary()
+		d.EmptyTitle = "Not read yet"
+		d.EmptyBody = "The newest scan is from before Debuff read the machine's settings. Rescan to fill this page."
+		if !v.Scanned && !demo {
+			d.EmptyTitle, d.EmptyBody = "Nothing scanned yet", "This page fills in at the first scan."
+		}
+		return d
+	}
+	if onChanges {
+		d.Views[0].Current = false
+		d.OnChanges, d.Title, d.CurrentView = true, "Changes", changesView
+		if v.History != nil {
+			h, err := v.History()
+			if err != nil {
+				d.HistoryFailure = "Couldn't read the earlier scans: " + err.Error()
+			}
+			d.History = h
+		}
+		d.EmptyTitle = "No changes on record"
+		d.EmptyBody = "Every scan kept so far found the same thing. A change shows here once a scan finds something different. History goes back about a month."
+		if !v.Scanned && !demo {
+			d.EmptyTitle, d.EmptyBody = "Nothing scanned yet", "Changes show here once two scans have found different things."
+		}
+		return d
+	}
 	if onUpdates {
 		d.Views[0].Current = false
 		d.OnUpdates, d.Updates, d.Title, d.CurrentView = true, updates, "Updates", updatesView
@@ -475,24 +624,35 @@ func buildPage(version, requested, floor, app string, demo bool, v View) pageDat
 		return d
 	}
 	for _, f := range severityFilters {
-		d.Filters = append(d.Filters, navItem{Name: f.name, Href: link(current.key, f.key, app), Current: f.key == filter.key})
+		d.Filters = append(d.Filters, navItem{Name: f.name, Href: linkQ(current.key, f.key, app, search), Current: f.key == filter.key})
 	}
 	var shown []Row
+	needle, searched := strings.ToLower(search), 0
+	matches := func(r Row) bool {
+		return needle == "" || strings.Contains(strings.ToLower(r.CVE), needle) || strings.Contains(strings.ToLower(r.Title), needle)
+	}
 	for _, r := range rows {
 		if !current.match(r) || (app != "" && r.App != app) {
 			continue
 		}
-		if filter.keeps(r) {
-			shown = append(shown, r)
-		} else {
+		if !filter.keeps(r) {
 			d.Hidden++
+			continue
 		}
+		searched++
+		if !matches(r) {
+			continue
+		}
+		shown = append(shown, r)
+	}
+	if needle != "" {
+		d.Matching = fmt.Sprintf("%d of %d match", len(shown), searched)
 	}
 	d.Cards = cards(shown, v.Apps)
 	var changes map[string]CardChange
 	if v.Previous != nil {
 		keep := func(r Row) bool {
-			return current.match(r) && (app == "" || r.App == app) && filter.keeps(r)
+			return current.match(r) && (app == "" || r.App == app) && filter.keeps(r) && matches(r)
 		}
 		var c Change
 		c, changes = compare(v.Previous, shown, v.Apps, keep)
@@ -506,21 +666,49 @@ func buildPage(version, requested, floor, app string, demo bool, v View) pageDat
 	if v.Scanned && !demo && time.Since(v.ScannedAt) > staleAfter {
 		d.StaleSince = v.ScannedAt.Local().Format("Jan 2, 3:04 PM")
 	}
-	oldest := oldestOpen(rows)
+	behind(d.Cards)
+	newest := newestFix(rows)
+	actions := map[string]*UpdateRow{}
+	for i := range updates {
+		actions[updates[i].App] = &updates[i]
+	}
 	for i := range d.Cards {
 		c := &d.Cards[i]
-		if o := oldest[c.App]; o != "" {
-			c.Behind = monthYear(o)
+		if c.Facts.Kind == kindElectron || c.Facts.Kind == kindBrowser {
+			c.Lag = lagFor(oldest[c.App], c.Rows, newest)
 		}
+		c.Action = actions[c.App]
 		c.AllHref = link(current.key, filter.key, c.App)
 		c.Change = changes[c.App]
 		if app == "" && len(c.Rows) > rowsPerCard {
 			c.Rows = c.Rows[:rowsPerCard]
 		}
 	}
-	if requested == views[0].key || requested == "" {
+	if current.key == exploitedView && app == "" {
+		d.CVEs = byCVE(shown, v.Apps, func(a string) string { return link(current.key, filter.key, a) })
+		for i := range d.CVEs {
+			for j := range d.CVEs[i].Apps {
+				if o := oldest[d.CVEs[i].Apps[j].App]; o != "" {
+					d.CVEs[i].Apps[j].Behind = monthYear(o)
+				}
+			}
+		}
+	}
+	if current.key == views[0].key {
 		if app == "" {
-			for _, o := range others(v.Apps, d.Cards) {
+			// The inbox leads with what can be acted on. A card with nothing to install is one line further
+			// down: it is still counted and still a click away, and it no longer fills the first screen.
+			d.Inboxed = true
+			all := d.Cards
+			d.Cards = nil
+			for _, c := range all {
+				if c.Waiting() {
+					d.Waiting = append(d.Waiting, c)
+				} else {
+					d.Cards = append(d.Cards, c)
+				}
+			}
+			for _, o := range others(v.Apps, all) {
 				if o.Checked() {
 					d.Checked = append(d.Checked, o)
 				} else {
@@ -529,6 +717,7 @@ func buildPage(version, requested, floor, app string, demo bool, v View) pageDat
 			}
 		}
 	}
+	d.OtherCount = len(d.Checked) + len(d.Unchecked)
 	switch {
 	case !v.Scanned && !demo:
 		// Honest coverage: an empty inbox must never read as a clean bill of health.
@@ -556,8 +745,10 @@ func DemoApps() map[string]AppFacts {
 			Why: "Renders inbound messages", Exposure: 3,
 		},
 		"Example Notes": {
+			// An app in two layers: its own updater brought the code to 1.2.0 and left the bundle at 1.0.3.
 			Kind: kindElectron, Stack: "39.0.0", Runtime: "139.0.0.1", Version: "1.0.3", Updated: "2024-04-20",
-			Why: "Mostly local content", Exposure: 2, Running: true,
+			CodeVersion: "1.2.0", Latest: "1.2.0", Update: resolve.UpdateCurrent, Cask: "example-notes",
+			Path: "/Applications/Example Notes.app", Why: "Mostly local content", Exposure: 2, Running: true,
 		},
 		"Example Editor": {
 			Kind: kindApp, Stack: "4.2.0", Version: "4.2.0", LastOpened: "2024-05-02", Latest: "4.3.0", Update: resolve.UpdateAvailable, Exposure: 2, Path: "/Applications/Example Editor.app",
@@ -596,7 +787,7 @@ func DemoPrevious() *Previous {
 	chat.Version = "7.1.0"
 	apps["Example Chat"] = chat
 	apps["Example Recorder"] = AppFacts{Kind: kindElectron}
-	return &Previous{Rows: rows, Apps: apps, ScannedAt: time.Date(2024, 10, 1, 8, 30, 0, 0, time.Local)}
+	return &Previous{Rows: rows, Apps: apps, ScannedAt: time.Date(2024, 10, 1, 8, 30, 0, 0, time.Local), Jobs: demoPreviousJobs()}
 }
 
 // DemoMany is sample data at a real machine's size: long lists are where a layout breaks. Only `serve --demo`
@@ -652,6 +843,11 @@ func DemoRows() []Row {
 			Severity: "Critical", App: "Example Chat", CVE: "CVE-0000-0002", Title: "Memory corruption in an example parser",
 			Label: "Inferred", EPSS: "1%", EPSSScore: 0.01, FixedIn: "118.2.0", Date: "Oct 27", Sort: "2024-10-27", Evidence: bundled,
 			Description: "A sample description for a critical finding in an app that handles untrusted messages.",
+		},
+		{
+			// The same bug as Example Mail's: both carry the engine it is in.
+			KEV: true, Severity: "Medium", App: "Example Chat", CVE: "CVE-0000-0001", Title: "Out of bounds write in an example engine",
+			Label: "Inferred", EPSS: "55%", EPSSScore: 0.55, FixedIn: "120.0.1", Date: "Oct 29", Sort: "2024-10-29", Evidence: bundled,
 		},
 		{
 			Severity: "Medium", App: "Example Chat", CVE: "CVE-0000-0008", Title: "Policy bypass in an example loader",

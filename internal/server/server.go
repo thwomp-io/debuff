@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,22 @@ var web embed.FS
 const csp = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 // updateArgs is what one row of the Updates page needs: the row, and the page state its button depends on.
+// groupThousands writes a count with its thousands grouped, as a reader expects past four digits.
+func groupThousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// appAction is what an app's action button reads: its update row, and whether the page can press it now.
+type appAction struct {
+	Action                   *UpdateRow
+	CanAct, Scanning         bool
+	CurrentFilter, Upgrading string
+}
+
 type updateArgs struct {
 	Row                    UpdateRow
 	CanAct, Busy, Updating bool
@@ -43,10 +60,18 @@ type updateArgs struct {
 }
 
 var page = template.Must(template.New("index.html").Funcs(template.FuncMap{
+	// appArgs hands the action button one app and the page's state, since a template call takes one value.
+	"appArgs": func(d pageData, c Card) appAction {
+		return appAction{Action: c.Action, CanAct: d.CanAct, CurrentFilter: d.CurrentFilter, Upgrading: d.Upgrading, Scanning: d.Scanning}
+	},
+	"add": func(a, b int) int { return a + b },
+	"num": groupThousands,
 	"updateArgs": func(r UpdateRow, d pageData) updateArgs {
 		return updateArgs{
 			Row: r, CanAct: d.CanAct, Busy: d.Upgrading != "" || d.Scanning,
-			Updating: r.Formula != "" && slices.Contains(d.UpgradingNames, r.Formula), Filter: d.CurrentFilter,
+			Updating: (r.Formula != "" && slices.Contains(d.UpgradingNames, r.Formula)) ||
+				(r.Cask != "" && slices.Contains(d.UpgradingNames, r.Cask)),
+			Filter: d.CurrentFilter,
 		}
 	},
 }).ParseFS(web, "web/index.html"))
@@ -100,6 +125,8 @@ type Options struct {
 	Apps     map[string]AppFacts
 	Previous *Previous
 	Pending  []snapshot.Pending
+	History  []HistoryEntry
+	Machine  *snapshot.Machine
 	Demo     bool
 	Token    string
 	// Scan runs one scan and writes its snapshot. Nil means no rescan button.
@@ -109,6 +136,8 @@ type Options struct {
 	// Upgrade runs one formula's upgrade, and Open opens an app or an updater. Nil means those buttons do nothing.
 	Upgrade func(context.Context, []string) error
 	Open    func(context.Context, string) error
+	// UpgradeCask replaces one app's bundle through its Homebrew cask. Nil means that button does nothing.
+	UpgradeCask func(ctx context.Context, token, app string) error
 	// Icons is the directory of app icons. Empty means no icons are served.
 	Icons string
 	// Base is what a running scan belongs to. Serve sets it, so shutting down stops the scan.
@@ -137,7 +166,11 @@ func Handler(port string, info version.Info, opt Options) http.Handler {
 		if opt.Load != nil {
 			return opt.Load()
 		}
-		return View{Rows: opt.Rows, Apps: opt.Apps, Scanned: opt.Demo, Previous: opt.Previous, Pending: opt.Pending}, nil
+		v := View{Rows: opt.Rows, Apps: opt.Apps, Scanned: opt.Demo, Previous: opt.Previous, Pending: opt.Pending, Machine: opt.Machine}
+		if opt.History != nil {
+			v.History = func() ([]HistoryEntry, error) { return opt.History, nil }
+		}
+		return v, nil
 	}
 	var upgrades *upgrader
 	if opt.Upgrade != nil {
@@ -145,7 +178,7 @@ func Handler(port string, info version.Info, opt Options) http.Handler {
 		if base == nil {
 			base = context.Background()
 		}
-		upgrades = &upgrader{base: base, run: opt.Upgrade}
+		upgrades = &upgrader{base: base, run: opt.Upgrade, cask: opt.UpgradeCask}
 		if scans != nil {
 			upgrades.after = func() { scans.start() }
 		}
@@ -202,7 +235,7 @@ func Handler(port string, info version.Info, opt Options) http.Handler {
 			view.Rows, view.Apps = DemoMany()
 			view.Previous = nil
 		}
-		data := buildPage(info.Version, q.Get("view"), q.Get("min"), q.Get("app"), opt.Demo, view)
+		data := buildPage(info.Version, q.Get("view"), q.Get("min"), q.Get("app"), q.Get("q"), opt.Demo, view)
 		if scans != nil {
 			data.CanScan = true
 			var started time.Time

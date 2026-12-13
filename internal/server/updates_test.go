@@ -103,14 +103,14 @@ func TestWhatCantBeSeenIsSaid(t *testing.T) {
 }
 
 func TestUpdatesViewAndNav(t *testing.T) {
-	d := buildPage("1", updatesView, "", "", false, updatesFixture())
+	d := buildPage("1", updatesView, "", "", "", false, updatesFixture())
 	if !d.OnUpdates || d.Title != "Updates" || len(d.Updates) != 7 || d.Cards != nil || len(d.Filters) != 0 {
 		t.Fatalf("%+v", d)
 	}
 	if d.Views[1].Name != "Updates" || d.Views[1].Count != 7 || !d.Views[1].Current || d.Views[0].Current {
 		t.Fatalf("%+v", d.Views)
 	}
-	inbox := buildPage("1", "", "", "", false, updatesFixture())
+	inbox := buildPage("1", "", "", "", "", false, updatesFixture())
 	if inbox.OnUpdates || inbox.Updates != nil || inbox.Views[1].Current || !inbox.Views[0].Current {
 		t.Fatalf("%+v", inbox.Views)
 	}
@@ -139,6 +139,7 @@ type presses struct {
 	scans    int
 	upErr    error
 	hold     chan struct{}
+	casked   []string
 }
 
 func pressRow(t *testing.T, h http.Handler, origin, cookie, form string) *httptest.ResponseRecorder {
@@ -157,10 +158,18 @@ func pressRow(t *testing.T, h http.Handler, origin, cookie, form string) *httpte
 	return rec
 }
 
-func harness(p *presses) http.Handler {
+func harness(p *presses) http.Handler { return harnessFor(p, updatesFixture()) }
+
+func harnessFor(p *presses, view View) http.Handler {
 	return Handler("8737", testInfo, Options{
 		Token: testToken,
-		Load:  func() (View, error) { return updatesFixture(), nil },
+		Load:  func() (View, error) { return view, nil },
+		UpgradeCask: func(_ context.Context, token, app string) error {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.casked = append(p.casked, token+" "+app)
+			return p.upErr
+		},
 		Upgrade: func(_ context.Context, f []string) error {
 			if p.hold != nil {
 				<-p.hold
@@ -376,7 +385,7 @@ func TestUpdateAllIsOneUpgradeOfEveryHomebrewRow(t *testing.T) {
 			return nil
 		},
 	})
-	if !strings.Contains(getUpdates(t, h), "Update all (2)") {
+	if !strings.Contains(getUpdates(t, h), "Update all Homebrew (2)") {
 		t.Fatal("the button should count the Homebrew rows")
 	}
 	rec := pressRow(t, h, ownOrigin, testToken, url.Values{"all": {"1"}}.Encode())

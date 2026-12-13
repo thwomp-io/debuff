@@ -22,8 +22,7 @@ const (
 
 // Brew upgrades formulae in one command: Homebrew holds a lock per install, so separate upgrades would only queue
 // or collide, and one command lets it order the work. It has no terminal, so anything that would prompt fails
-// instead of hanging. A cask is deliberately not offered: its uninstall step can quit a running app before an
-// install that then needs sudo.
+// instead of hanging. Casks go through Cask below, which takes far fewer of them.
 func Brew(ctx context.Context, formulae []string) error {
 	if len(formulae) == 0 {
 		return errors.New("no formulae to upgrade")
@@ -36,6 +35,35 @@ func Brew(ctx context.Context, formulae []string) error {
 	args := append([]string{"upgrade", "--formula"}, formulae...)
 	// #nosec G204 -- a fixed tool at a fixed path; every name is checked above and can't read as a flag
 	cmd := exec.CommandContext(ctx, collect.BrewPath(), args...)
+	cmd.Env = append(cmd.Environ(), "HOMEBREW_NO_ENV_HINTS=1")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%w: %s", err, lastLine(out.String()))
+	}
+	return nil
+}
+
+// Cask replaces one app's bundle through Homebrew. Most casks are not offered: a cask's removal step runs
+// before its install, so one that then needs a password leaves the app gone, and one that quits a running app
+// takes down whatever that app was carrying. The scan only names a cask that installs an app and nothing else,
+// into a bundle this user owns. What can change after a scan is checked here, at the press: the app must not
+// be running, since Homebrew would move the bundle out from under it.
+//
+// --greedy because Homebrew skips a cask marked as updating itself, and the apps this is for are exactly those:
+// their own updater replaces their code and never their bundle.
+func Cask(ctx context.Context, token, app string) error {
+	if !collect.CaskToken.MatchString(token) {
+		return fmt.Errorf("not a cask name: %q", token)
+	}
+	if !Openable(app) {
+		return errors.New("not an app bundle")
+	}
+	if collect.IsRunning(ctx, app) {
+		return fmt.Errorf("%s is open. Quit it, then press Update again", strings.TrimSuffix(filepath.Base(app), ".app"))
+	}
+	// #nosec G204 -- a fixed tool at a fixed path; the token is checked above and can't read as a flag
+	cmd := exec.CommandContext(ctx, collect.BrewPath(), "upgrade", "--cask", "--greedy", token)
 	cmd.Env = append(cmd.Environ(), "HOMEBREW_NO_ENV_HINTS=1")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
